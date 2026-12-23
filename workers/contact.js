@@ -1,27 +1,29 @@
 const MAX_BODY_BYTES = 16 * 1024;
 const RATE_LIMIT_WINDOW_SEC = 10 * 60;
 const RATE_LIMIT_MAX_REQUESTS = 5;
+const OUTBOUND_TIMEOUT_MS = 8000;
+const ALLOWED_ORIGIN = "https://www.undo.is";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9-]{2,})+$/i;
+const DOMAIN_RE =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 
-function corsHeaders(origin) {
-  const allowed = origin === "https://www.undo.is" ? origin : "https://www.undo.is";
-
+function corsHeaders() {
   return {
-    "Access-Control-Allow-Origin": allowed,
+    "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
+    "Vary": "Origin",
     "Cache-Control": "no-store",
   };
 }
 
-function jsonResponse(data, status, origin) {
+function jsonResponse(data, status) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       "Content-Type": "application/json",
-      ...corsHeaders(origin),
+      ...corsHeaders(),
     },
   });
 }
@@ -50,19 +52,52 @@ async function sha256Hex(value) {
 async function checkRateLimit(env, ip) {
   if (!env.RATE_LIMIT_KV || !ip) return { allowed: true };
 
-  const key = `rl:${await sha256Hex(ip)}`;
-  const raw = await env.RATE_LIMIT_KV.get(key);
-  const count = raw ? Number.parseInt(raw, 10) || 0 : 0;
+  try {
+    const key = `rl:${await sha256Hex(ip)}`;
+    const raw = await env.RATE_LIMIT_KV.get(key);
+    const count = raw ? Number.parseInt(raw, 10) || 0 : 0;
 
-  if (count >= RATE_LIMIT_MAX_REQUESTS) {
-    return { allowed: false };
+    if (count >= RATE_LIMIT_MAX_REQUESTS) {
+      return { allowed: false };
+    }
+
+    await env.RATE_LIMIT_KV.put(key, String(count + 1), {
+      expirationTtl: RATE_LIMIT_WINDOW_SEC,
+    });
+
+    return { allowed: true };
+  } catch (err) {
+    console.error("Rate limit KV error:", err?.message || err);
+    return { allowed: true };
+  }
+}
+
+async function readBodyWithinLimit(request, maxBytes) {
+  if (!request.body) return { ok: true, text: "" };
+
+  const reader = request.body.getReader();
+  const chunks = [];
+  let totalBytes = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    totalBytes += value.byteLength;
+    if (totalBytes > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return { ok: false, text: "" };
+    }
+    chunks.push(value);
   }
 
-  await env.RATE_LIMIT_KV.put(key, String(count + 1), {
-    expirationTtl: RATE_LIMIT_WINDOW_SEC,
-  });
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
 
-  return { allowed: true };
+  return { ok: true, text: new TextDecoder().decode(merged) };
 }
 
 async function sendViaResend(env, { to, from, replyTo, subject, text, html }) {
@@ -72,6 +107,7 @@ async function sendViaResend(env, { to, from, replyTo, subject, text, html }) {
       Authorization: `Bearer ${env.RESEND_API_KEY}`,
       "Content-Type": "application/json",
     },
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     body: JSON.stringify({
       from,
       to: [to],
@@ -109,8 +145,10 @@ async function sendViaDiscord(env, { name, email, domain, subject, message }) {
   const response = await fetch(env.DISCORD_WEBHOOK_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     body: JSON.stringify({
       username: "undo.is Contact",
+      allowed_mentions: { parse: [] },
       embeds: [embed],
     }),
   });
@@ -126,47 +164,51 @@ export default {
     const origin = request.headers.get("Origin") || "";
 
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: corsHeaders(origin) });
+      return new Response(null, { status: 204, headers: corsHeaders() });
     }
 
     if (url.pathname !== "/api/contact" && url.pathname !== "/api/contact/") {
-      return jsonResponse({ error: "Not found" }, 404, origin);
+      return jsonResponse({ error: "Not found" }, 404);
     }
 
     if (request.method !== "POST") {
-      return jsonResponse({ error: "Method not allowed" }, 405, origin);
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    }
+
+    // Reject cross-origin requests (defends against no-cors text/plain POST CSRF)
+    if (origin && origin !== ALLOWED_ORIGIN) {
+      return jsonResponse({ error: "Forbidden origin" }, 403);
+    }
+
+    const contentType = (request.headers.get("Content-Type") || "").toLowerCase();
+    if (!contentType.startsWith("application/json")) {
+      return jsonResponse({ error: "Content-Type must be application/json" }, 415);
     }
 
     const contentLength = Number.parseInt(request.headers.get("Content-Length") || "0", 10);
     if (contentLength > MAX_BODY_BYTES) {
-      return jsonResponse({ error: "Request too large" }, 413, origin);
+      return jsonResponse({ error: "Request too large" }, 413);
     }
 
-    const rawBody = await request.text();
-    if (rawBody.length > MAX_BODY_BYTES) {
-      return jsonResponse({ error: "Request too large" }, 413, origin);
+    const bodyResult = await readBodyWithinLimit(request, MAX_BODY_BYTES);
+    if (!bodyResult.ok) {
+      return jsonResponse({ error: "Request too large" }, 413);
     }
 
     let payload;
     try {
-      payload = JSON.parse(rawBody);
+      payload = JSON.parse(bodyResult.text);
     } catch {
-      return jsonResponse({ error: "Invalid JSON payload" }, 400, origin);
+      return jsonResponse({ error: "Invalid JSON payload" }, 400);
+    }
+
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return jsonResponse({ error: "Invalid JSON payload" }, 400);
     }
 
     // Honeypot check: silently accept bot submissions without delivering
     if (typeof payload.website === "string" && payload.website.trim().length > 0) {
-      return jsonResponse({ ok: true }, 200, origin);
-    }
-
-    const ip = request.headers.get("CF-Connecting-IP") || "";
-    const rl = await checkRateLimit(env, ip);
-    if (!rl.allowed) {
-      return jsonResponse(
-        { error: "Too many messages sent recently. Please try again in a few minutes." },
-        429,
-        origin
-      );
+      return jsonResponse({ ok: true }, 200);
     }
 
     const name = stripHeaderBreaks(payload.name || "");
@@ -176,22 +218,30 @@ export default {
     const message = String(payload.message || "").trim();
 
     if (!name || name.length > 100) {
-      return jsonResponse({ error: "Please enter your name (max 100 characters)." }, 400, origin);
+      return jsonResponse({ error: "Please enter your name (max 100 characters)." }, 400);
     }
     if (!email || email.length > 254 || !EMAIL_RE.test(email)) {
-      return jsonResponse({ error: "Please enter a valid email address." }, 400, origin);
+      return jsonResponse({ error: "Please enter a valid email address." }, 400);
     }
     if (rawSubject.length > 140) {
-      return jsonResponse({ error: "Subject must be 140 characters or fewer." }, 400, origin);
+      return jsonResponse({ error: "Subject must be 140 characters or fewer." }, 400);
     }
     if (rawDomain && (rawDomain.length > 120 || !DOMAIN_RE.test(rawDomain))) {
-      return jsonResponse({ error: "Invalid domain parameter." }, 400, origin);
+      return jsonResponse({ error: "Invalid domain parameter." }, 400);
     }
     if (message.length < 10 || message.length > 4000) {
       return jsonResponse(
         { error: "Please enter a message between 10 and 4000 characters." },
-        400,
-        origin
+        400
+      );
+    }
+
+    const ip = request.headers.get("CF-Connecting-IP") || "";
+    const rl = await checkRateLimit(env, ip);
+    if (!rl.allowed) {
+      return jsonResponse(
+        { error: "Too many messages sent recently. Please try again in a few minutes." },
+        429
       );
     }
 
@@ -202,8 +252,7 @@ export default {
       console.error("Neither RESEND_API_KEY nor DISCORD_WEBHOOK_URL is configured");
       return jsonResponse(
         { error: "Contact delivery is not configured yet. Please try again later." },
-        503,
-        origin
+        503
       );
     }
 
@@ -262,11 +311,10 @@ export default {
     if (!anySucceeded) {
       return jsonResponse(
         { error: "Unable to send your message right now. Please try again later." },
-        502,
-        origin
+        502
       );
     }
 
-    return jsonResponse({ ok: true }, 200, origin);
+    return jsonResponse({ ok: true }, 200);
   },
 };

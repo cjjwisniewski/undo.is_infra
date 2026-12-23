@@ -12,7 +12,7 @@ resource "azuread_application" "github_deploy" {
 
 resource "azuread_service_principal" "github_deploy" {
   client_id                    = azuread_application.github_deploy.client_id
-  app_role_assignment_required = false
+  app_role_assignment_required = true
   owners                       = [data.azuread_client_config.current.object_id]
 
   lifecycle {
@@ -29,9 +29,9 @@ resource "azuread_application_federated_identity_credential" "github_deploy" {
   subject        = "repo:${local.github_repo}:ref:refs/heads/main" # Scoped to the `main` branch
 }
 
-# Grant the Service Principal permission to upload blobs to the Storage Account
+# Grant the Service Principal permission strictly to the $web container (not tfstate)
 resource "azurerm_role_assignment" "github_deploy_storage" {
-  scope                = azurerm_storage_account.static_site.id
+  scope                = "${azurerm_storage_account.static_site.id}/blobServices/default/containers/$web"
   role_definition_name = "Storage Blob Data Contributor"
   principal_id         = azuread_service_principal.github_deploy.object_id
 }

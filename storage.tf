@@ -6,7 +6,21 @@ resource "azurerm_storage_account" "static_site" {
   account_replication_type = "LRS"
 
   # static_website is supported in BlobStorage or StorageV2
-  account_kind = "StorageV2"
+  account_kind                    = "StorageV2"
+  min_tls_version                 = "TLS1_2"
+  allow_nested_items_to_be_public = false
+
+  blob_properties {
+    versioning_enabled = true
+
+    delete_retention_policy {
+      days = 30
+    }
+
+    container_delete_retention_policy {
+      days = 30
+    }
+  }
 
   static_website {
     index_document     = "index.html"

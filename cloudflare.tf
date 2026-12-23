@@ -22,28 +22,21 @@ resource "cloudflare_zone_settings_override" "undois_settings" {
     rocket_loader            = "off"
     security_level           = "medium"
     ssl                      = "full"
-
-    security_header {
-      enabled            = true
-      max_age            = 31536000
-      include_subdomains = true
-      nosniff            = true
-    }
   }
 }
 
-# Edge Security Headers for www.undo.is
+# Edge Security Headers for www.undo.is and status.undo.is
 resource "cloudflare_ruleset" "security_headers" {
   zone_id     = data.cloudflare_zone.undois.id
   name        = "undo.is Security Headers"
-  description = "Add CSP, HSTS, and security response headers for www.undo.is"
+  description = "Add CSP, HSTS, and security response headers for www.undo.is and status.undo.is"
   kind        = "zone"
   phase       = "http_response_headers_transform"
 
   rules {
     action      = "rewrite"
-    expression  = "(http.host eq \"www.${local.domain_name}\")"
-    description = "Set security headers on www.undo.is"
+    expression  = "(http.host in {\"www.${local.domain_name}\" \"status.${local.domain_name}\"})"
+    description = "Set security headers on www.undo.is and status.undo.is"
     enabled     = true
 
     action_parameters {
@@ -51,12 +44,17 @@ resource "cloudflare_ruleset" "security_headers" {
         name      = "Content-Security-Policy"
         operation = "set"
         # 'unsafe-inline' allows SvelteKit static adapter's inline hydration script and scoped styles
-        value = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' https://status.${local.domain_name}; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+        value = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://status.${local.domain_name}; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'; upgrade-insecure-requests"
+      }
+      headers {
+        name      = "Cross-Origin-Opener-Policy"
+        operation = "set"
+        value     = "same-origin"
       }
       headers {
         name      = "Permissions-Policy"
         operation = "set"
-        value     = "camera=(), microphone=(), geolocation=()"
+        value     = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
       }
       headers {
         name      = "Referrer-Policy"

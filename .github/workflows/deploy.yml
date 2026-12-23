@@ -21,7 +21,6 @@ on:
         type: string
 
 permissions:
-  id-token: write
   contents: read
 
 concurrency:
@@ -29,16 +28,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate:
+    name: Format & Validate (No Secrets)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '~1.9.0'
+          terraform_wrapper: false
+
+      - name: Check Format & Validate
+        run: |
+          set -euo pipefail
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false
+          terraform validate
+
   terraform:
     name: Terraform Plan & Apply
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    permissions:
+      id-token: write
+      contents: read
     env:
       ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID || secrets.AZURE_SUBSCRIPTION_ID }}
       ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID || secrets.AZURE_TENANT_ID }}
       ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID || secrets.AZURE_CLIENT_ID }}
       ARM_USE_OIDC: 'true'
       TF_IN_AUTOMATION: 'true'
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_TOKEN || secrets.CF_API_TOKEN || vars.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_TOKEN || secrets.CF_API_TOKEN }}
       TF_VAR_resend_api_key: ${{ secrets.RESEND_API_KEY }}
       TF_VAR_discord_contact_webhook_url: ${{ secrets.DISCORD_CONTACT_WEBHOOK_URL }}
 
@@ -77,6 +101,14 @@ jobs:
             echo "::error::CLOUDFLARE_API_TOKEN is empty. Set secrets.CLOUDFLARE_API_TOKEN in the repository or production environment."
             exit 1
           fi
+          if [ -z "${TF_VAR_resend_api_key:-}" ]; then
+            echo "::error::RESEND_API_KEY secret is empty. Refusing to run to avoid wiping live Worker secret."
+            exit 1
+          fi
+          if [ -z "${TF_VAR_discord_contact_webhook_url:-}" ]; then
+            echo "::error::DISCORD_CONTACT_WEBHOOK_URL secret is empty. Refusing to run to avoid wiping live Worker secret."
+            exit 1
+          fi
 
       - name: Terraform Init, Validate & Plan
         env:
@@ -86,8 +118,12 @@ jobs:
           terraform init -input=false
           terraform validate
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${UNTAINT_ADDRESS:-}" ]; then
+            if ! [[ "$UNTAINT_ADDRESS" =~ ^[a-zA-Z0-9_.\[\]\"-]+$ ]]; then
+              echo "::error::Invalid untaint_address format."
+              exit 1
+            fi
             echo "Untainting resource: $UNTAINT_ADDRESS"
-            terraform untaint "$UNTAINT_ADDRESS"
+            terraform untaint -- "$UNTAINT_ADDRESS"
           fi
           terraform plan -input=false -out=tfplan
 
