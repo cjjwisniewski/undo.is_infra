@@ -14,6 +14,11 @@ on:
         required: false
         default: false
         type: boolean
+      allow_destroy:
+        description: 'Allow destructive/replacement actions during manual apply'
+        required: false
+        default: false
+        type: boolean
       untaint_address:
         description: 'Optional resource address to untaint before planning'
         required: false
@@ -129,9 +134,13 @@ jobs:
 
           DESTROY_COUNT=$(terraform show -json tfplan | jq '[.resource_changes[]? | select(.change.actions | index("delete"))] | length')
           if [ "$DESTROY_COUNT" -gt 0 ]; then
-            echo "::error::Plan includes $DESTROY_COUNT resource deletion(s)/replacement(s)! Aborting auto-apply to protect stateful resources."
-            terraform show tfplan
-            exit 1
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ github.event.inputs.allow_destroy }}" = "true" ]; then
+              echo "::warning::Plan includes $DESTROY_COUNT resource deletion(s)/replacement(s); proceeding because allow_destroy=true was explicitly requested."
+            else
+              echo "::error::Plan includes $DESTROY_COUNT resource deletion(s)/replacement(s)! Aborting auto-apply to protect stateful resources."
+              terraform show tfplan
+              exit 1
+            fi
           fi
 
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ github.event.inputs.apply }}" = "true" ]; then
