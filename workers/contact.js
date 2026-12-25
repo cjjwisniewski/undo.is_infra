@@ -8,22 +8,23 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DOMAIN_RE =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 
-function corsHeaders() {
+function corsHeaders(extra = {}) {
   return {
     "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
     "Vary": "Origin",
     "Cache-Control": "no-store",
+    ...extra,
   };
 }
 
-function jsonResponse(data, status) {
+function jsonResponse(data, status, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       "Content-Type": "application/json",
-      ...corsHeaders(),
+      ...corsHeaders(extraHeaders),
     },
   });
 }
@@ -41,6 +42,10 @@ function stripHeaderBreaks(value) {
   return String(value).replace(/[\r\n]+/g, " ").trim();
 }
 
+function neutralizeDiscordMarkdown(value) {
+  return String(value).replace(/\]\(/g, "] (");
+}
+
 async function sha256Hex(value) {
   const data = new TextEncoder().encode(value);
   const digest = await crypto.subtle.digest("SHA-256", data);
@@ -50,25 +55,28 @@ async function sha256Hex(value) {
 }
 
 async function checkRateLimit(env, ip) {
-  if (!env.RATE_LIMIT_KV || !ip) return { allowed: true };
+  if (!env.RATE_LIMIT_KV || !ip) return { allowed: true, retryAfter: 0 };
 
   try {
-    const key = `rl:${await sha256Hex(ip)}`;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const bucket = Math.floor(nowSec / RATE_LIMIT_WINDOW_SEC);
+    const retryAfter = Math.max(1, (bucket + 1) * RATE_LIMIT_WINDOW_SEC - nowSec);
+    const key = `rl:${await sha256Hex(ip)}:${bucket}`;
     const raw = await env.RATE_LIMIT_KV.get(key);
     const count = raw ? Number.parseInt(raw, 10) || 0 : 0;
 
     if (count >= RATE_LIMIT_MAX_REQUESTS) {
-      return { allowed: false };
+      return { allowed: false, retryAfter };
     }
 
     await env.RATE_LIMIT_KV.put(key, String(count + 1), {
-      expirationTtl: RATE_LIMIT_WINDOW_SEC,
+      expirationTtl: RATE_LIMIT_WINDOW_SEC * 2,
     });
 
-    return { allowed: true };
+    return { allowed: true, retryAfter: 0 };
   } catch (err) {
     console.error("Rate limit KV error:", err?.message || err);
-    return { allowed: true };
+    return { allowed: true, retryAfter: 0 };
   }
 }
 
@@ -126,18 +134,24 @@ async function sendViaResend(env, { to, from, replyTo, subject, text, html }) {
 }
 
 async function sendViaDiscord(env, { name, email, domain, subject, message }) {
+  const safeName = neutralizeDiscordMarkdown(name);
+  const safeEmail = neutralizeDiscordMarkdown(email);
+  const safeDomain = domain ? neutralizeDiscordMarkdown(domain) : "";
+  const safeSubject = neutralizeDiscordMarkdown(subject);
+  const safeMessage = neutralizeDiscordMarkdown(message);
+
   const fields = [
-    { name: "Name", value: name, inline: true },
-    { name: "Email", value: email, inline: true },
-    ...(domain ? [{ name: "Domain", value: domain, inline: true }] : []),
-    { name: "Subject", value: subject, inline: false },
+    { name: "Name", value: safeName, inline: true },
+    { name: "Email", value: safeEmail, inline: true },
+    ...(safeDomain ? [{ name: "Domain", value: safeDomain, inline: true }] : []),
+    { name: "Subject", value: safeSubject, inline: false },
   ];
 
   const embed = {
-    title: domain ? `Domain Inquiry: ${domain}` : "New Contact Form Message",
+    title: safeDomain ? `Domain Inquiry: ${safeDomain}` : "New Contact Form Message",
     color: 0x38bdf8,
     fields,
-    description: message.length > 3900 ? `${message.slice(0, 3900)}...` : message,
+    description: safeMessage.length > 3900 ? `${safeMessage.slice(0, 3900)}...` : safeMessage,
     footer: { text: "www.undo.is" },
     timestamp: new Date().toISOString(),
   };
@@ -162,6 +176,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const origin = request.headers.get("Origin") || "";
+    const secFetchSite = request.headers.get("Sec-Fetch-Site") || "";
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders() });
@@ -175,8 +190,8 @@ export default {
       return jsonResponse({ error: "Method not allowed" }, 405);
     }
 
-    // Reject cross-origin requests (defends against no-cors text/plain POST CSRF)
-    if (origin && origin !== ALLOWED_ORIGIN) {
+    // Require same-origin browser submissions (defends against CSRF and unoriginated scripts)
+    if (origin !== ALLOWED_ORIGIN || (secFetchSite && secFetchSite !== "same-origin")) {
       return jsonResponse({ error: "Forbidden origin" }, 403);
     }
 
@@ -211,11 +226,21 @@ export default {
       return jsonResponse({ ok: true }, 200);
     }
 
-    const name = stripHeaderBreaks(payload.name || "");
-    const email = stripHeaderBreaks(payload.email || "").toLowerCase();
-    const rawSubject = stripHeaderBreaks(payload.subject || "Website Contact");
+    if (
+      typeof payload.name !== "string" ||
+      typeof payload.email !== "string" ||
+      typeof payload.message !== "string" ||
+      (payload.subject !== undefined && typeof payload.subject !== "string") ||
+      (payload.domain !== undefined && typeof payload.domain !== "string")
+    ) {
+      return jsonResponse({ error: "Invalid field types." }, 400);
+    }
+
+    const name = stripHeaderBreaks(payload.name);
+    const email = stripHeaderBreaks(payload.email).toLowerCase();
+    const rawSubject = stripHeaderBreaks(payload.subject || "") || "Website Contact";
     const rawDomain = stripHeaderBreaks(payload.domain || "").toLowerCase();
-    const message = String(payload.message || "").trim();
+    const message = payload.message.trim();
 
     if (!name || name.length > 100) {
       return jsonResponse({ error: "Please enter your name (max 100 characters)." }, 400);
@@ -241,7 +266,8 @@ export default {
     if (!rl.allowed) {
       return jsonResponse(
         { error: "Too many messages sent recently. Please try again in a few minutes." },
-        429
+        429,
+        { "Retry-After": String(rl.retryAfter) }
       );
     }
 
@@ -307,12 +333,17 @@ export default {
 
     const results = await Promise.allSettled(deliveries);
     const anySucceeded = results.some((r) => r.status === "fulfilled");
+    const failedCount = results.filter((r) => r.status === "rejected").length;
 
     if (!anySucceeded) {
       return jsonResponse(
         { error: "Unable to send your message right now. Please try again later." },
         502
       );
+    }
+
+    if (failedCount > 0) {
+      console.warn(`Partial contact delivery failure: ${failedCount}/${results.length} channel(s) failed`);
     }
 
     return jsonResponse({ ok: true }, 200);

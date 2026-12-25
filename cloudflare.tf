@@ -19,9 +19,11 @@ resource "cloudflare_zone_settings_override" "undois_settings" {
     automatic_https_rewrites = "on"
     brotli                   = "on"
     email_obfuscation        = "off"
+    min_tls_version          = "1.2"
     rocket_loader            = "off"
     security_level           = "medium"
     ssl                      = "full"
+    tls_1_3                  = "on"
   }
 }
 
@@ -35,16 +37,61 @@ resource "cloudflare_ruleset" "security_headers" {
 
   rules {
     action      = "rewrite"
-    expression  = "(http.host in {\"www.${local.domain_name}\" \"status.${local.domain_name}\"})"
-    description = "Set security headers on www.undo.is and status.undo.is"
+    expression  = "(http.host eq \"www.${local.domain_name}\" and not starts_with(http.request.uri.path, \"/api/\"))"
+    description = "Set security headers on www.undo.is static pages"
     enabled     = true
 
     action_parameters {
       headers {
         name      = "Content-Security-Policy"
         operation = "set"
-        # 'unsafe-inline' allows SvelteKit static adapter's inline hydration script and scoped styles
-        value = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://status.${local.domain_name}; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'; upgrade-insecure-requests"
+        # SvelteKit kit.csp emits per-page script-src SHA-256 hashes via meta CSP (intersected with this header)
+        value = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://status.${local.domain_name}; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'; upgrade-insecure-requests"
+      }
+      headers {
+        name      = "Cross-Origin-Opener-Policy"
+        operation = "set"
+        value     = "same-origin"
+      }
+      headers {
+        name      = "Permissions-Policy"
+        operation = "set"
+        value     = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+      }
+      headers {
+        name      = "Referrer-Policy"
+        operation = "set"
+        value     = "strict-origin-when-cross-origin"
+      }
+      headers {
+        name      = "Strict-Transport-Security"
+        operation = "set"
+        value     = "max-age=31536000; includeSubDomains"
+      }
+      headers {
+        name      = "X-Content-Type-Options"
+        operation = "set"
+        value     = "nosniff"
+      }
+      headers {
+        name      = "X-Frame-Options"
+        operation = "set"
+        value     = "DENY"
+      }
+    }
+  }
+
+  rules {
+    action      = "rewrite"
+    expression  = "(http.host eq \"status.${local.domain_name}\" or (http.host eq \"www.${local.domain_name}\" and starts_with(http.request.uri.path, \"/api/\")))"
+    description = "Set strict API security headers on status.undo.is and /api/*"
+    enabled     = true
+
+    action_parameters {
+      headers {
+        name      = "Content-Security-Policy"
+        operation = "set"
+        value     = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
       }
       headers {
         name      = "Cross-Origin-Opener-Policy"
@@ -191,10 +238,11 @@ resource "random_password" "status_heartbeat_token" {
 }
 
 resource "cloudflare_workers_script" "status_api" {
-  account_id = data.cloudflare_zone.undois.account_id
-  name       = "undois-status-api"
-  content    = file("${path.module}/workers/status.js")
-  module     = true
+  account_id         = data.cloudflare_zone.undois.account_id
+  name               = "undois-status-api"
+  content            = file("${path.module}/workers/status.js")
+  module             = true
+  compatibility_date = "2025-12-01"
 
   kv_namespace_binding {
     name         = "STATUS_KV"
@@ -226,10 +274,11 @@ resource "cloudflare_workers_kv_namespace" "contact_ratelimit" {
 }
 
 resource "cloudflare_workers_script" "contact_api" {
-  account_id = data.cloudflare_zone.undois.account_id
-  name       = "undois-contact-api"
-  content    = file("${path.module}/workers/contact.js")
-  module     = true
+  account_id         = data.cloudflare_zone.undois.account_id
+  name               = "undois-contact-api"
+  content            = file("${path.module}/workers/contact.js")
+  module             = true
+  compatibility_date = "2025-12-01"
 
   kv_namespace_binding {
     name         = "RATE_LIMIT_KV"

@@ -43,3 +43,22 @@ resource "azurerm_storage_container" "tfstate" {
   storage_account_name  = azurerm_storage_account.static_site.name
   container_access_type = "private"
 }
+
+resource "azurerm_storage_management_policy" "static_site_lifecycle" {
+  storage_account_id = azurerm_storage_account.static_site.id
+
+  rule {
+    name    = "expire-old-blob-versions"
+    enabled = true
+
+    filters {
+      blob_types = ["blockBlob"]
+    }
+
+    actions {
+      version {
+        delete_after_days_since_creation = 30
+      }
+    }
+  }
+}
