@@ -11,12 +11,11 @@ resource "azuread_application" "github_deploy" {
 }
 
 resource "azuread_service_principal" "github_deploy" {
-  client_id                    = azuread_application.github_deploy.client_id
-  app_role_assignment_required = true
-  owners                       = [data.azuread_client_config.current.object_id]
+  client_id = azuread_application.github_deploy.client_id
+  owners    = [data.azuread_client_config.current.object_id]
 
   lifecycle {
-    ignore_changes = [owners]
+    ignore_changes = [owners, app_role_assignment_required]
   }
 }
 
