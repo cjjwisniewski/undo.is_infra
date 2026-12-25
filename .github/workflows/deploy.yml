@@ -56,7 +56,7 @@ jobs:
           node --test tests/workers.test.mjs
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: '~1.9.0'
           terraform_wrapper: false
@@ -104,7 +104,7 @@ jobs:
           node --test tests/workers.test.mjs
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: '~1.9.0'
           terraform_wrapper: false
