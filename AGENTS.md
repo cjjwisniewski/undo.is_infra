@@ -27,7 +27,7 @@ This repository contains the Terraform configuration and Cloudflare Worker code 
   - `cloudflare_ruleset.cache_rules` caches static routes on `www.undo.is` respecting origin `Cache-Control` while bypassing `/api/*`.
 - **GitHub Actions OIDC (`github.tf`)**:
   - `undois-github-deploy` Azure AD App/SP has a federated identity credential scoped strictly to `repo:cjjwisniewski/undo.is:ref:refs/heads/main` with `Storage Blob Data Contributor` scoped to `$web`.
-  - `azuread_application` and `azuread_service_principal` use `lifecycle { ignore_changes = [owners] }`; preserve this to avoid spurious diffs.
+  - `azuread_application` uses `lifecycle { ignore_changes = [owners] }`, and `azuread_service_principal` uses `lifecycle { ignore_changes = [owners, app_role_assignment_required] }`; preserve these to avoid spurious diffs.
 
 ## 4. Cloudflare Workers
 - **Homelab Status API (`workers/status.js`)**:
