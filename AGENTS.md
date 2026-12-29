@@ -33,7 +33,7 @@ This repository contains the Terraform configuration and Cloudflare Worker code 
 - **Homelab Status API (`workers/status.js`)**:
   - Deployed via `cloudflare_workers_script.status_api` (`undois-status-api`, `module = true`, `compatibility_date = "2025-12-01"`) with KV namespace `homelab_status` (`STATUS_KV`) and `HEARTBEAT_TOKEN` secret.
   - Routes: `www.undo.is/api/status*` and `status.undo.is/*` (non-API requests on `status.undo.is` redirect `302` to `https://www.undo.is/status/`).
-  - `EXPECTED_HOSTS` maps internal `hostId`s (`intelligence-1`, `glados-core-1`, `adventure-2`, `adventure-1`) to public IDs (`docker-host`, `vm-host`, `valheim`, `minecraft`) with `core: true/false`. `minecraft` (`core: false`) is excluded from `allCoreOnline` so `overall` stays `"operational"` when only `minecraft` is offline.
+  - `EXPECTED_HOSTS` maps internal `hostId`s (`intelligence-1`, `glados-core-1`, `adventure-2`, `adventure-1`) to public IDs (`docker-host`, `vm-host`, `valheim`, `minecraft`) with `core: true/false`. Game servers `valheim` and `minecraft` (`core: false`) are excluded from `allCoreOnline` so `overall` stays `"operational"` when only on-demand game servers are offline.
   - `STALE_AFTER_MS` is `11 * 60 * 1000` (11 minutes). `GET /api/status` uses KV `cacheTtl: 60` and `Cache-Control: public, max-age=15, s-maxage=30` (bypassed when `?ts=` is passed).
   - CORS allows `https://www.undo.is` and `https://status.undo.is` (`GET, HEAD, OPTIONS`).
 - **Contact Form API (`workers/contact.js`)**:

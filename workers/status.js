@@ -5,7 +5,7 @@ const STATUS_CACHE_CONTROL = "public, max-age=15, s-maxage=30";
 const EXPECTED_HOSTS = [
   { hostId: "intelligence-1", id: "docker-host", label: "Docker Host", role: "Core Services", core: true },
   { hostId: "glados-core-1", id: "vm-host", label: "VM Host", role: "Infrastructure", core: true },
-  { hostId: "adventure-2", id: "valheim", label: "Valheim", role: "Game Server", core: true },
+  { hostId: "adventure-2", id: "valheim", label: "Valheim", role: "Game Server", core: false },
   { hostId: "adventure-1", id: "minecraft", label: "Minecraft", role: "Game Server", core: false },
 ];
 

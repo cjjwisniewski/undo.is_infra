@@ -125,9 +125,40 @@ test("status worker handles heartbeat auth, sanitization, core flags, and cachin
 
   const payload = await statusRes.json();
   assert.equal(payload.overall, "operational");
+  const valheim = payload.hosts.find((h) => h.id === "valheim");
+  assert.equal(valheim.core, false);
+  assert.equal(valheim.status, "online");
   const mc = payload.hosts.find((h) => h.id === "minecraft");
   assert.equal(mc.core, false);
   assert.equal(mc.status, "offline");
+
+  // Both game servers offline should still keep overall operational when core hosts are online
+  const coreOnlyHeartbeat = new Request("https://status.undo.is/api/heartbeat", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer test-secret-token",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      hosts: {
+        "intelligence-1": { status: "online", uptime: 120 },
+        "glados-core-1": { status: "online", uptime: 220 },
+        "adventure-2": { status: "offline", uptime: 0 },
+        "adventure-1": { status: "offline", uptime: 0 },
+      },
+    }),
+  });
+  assert.equal((await statusWorker.fetch(coreOnlyHeartbeat, env)).status, 200);
+  const coreOnlyRes = await statusWorker.fetch(
+    new Request("https://status.undo.is/api/status?ts=1", {
+      headers: { Origin: "https://www.undo.is" },
+    }),
+    env
+  );
+  const coreOnlyPayload = await coreOnlyRes.json();
+  assert.equal(coreOnlyPayload.overall, "operational");
+  assert.equal(coreOnlyPayload.hosts.find((h) => h.id === "valheim").status, "offline");
+  assert.equal(coreOnlyPayload.hosts.find((h) => h.id === "minecraft").status, "offline");
 });
 
 test("status worker returns 503 when KV write fails", async () => {
